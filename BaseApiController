@@ -1,0 +1,188 @@
+<?php
+
+namespace App\Http\Controllers;
+
+use App\Exceptions\SalamatApiException;
+use Exception;
+use Illuminate\Http\JsonResponse;
+use Illuminate\Support\Facades\Log;
+use Illuminate\Validation\ValidationException;
+
+/**
+ * Base API Controller - Template Method Pattern
+ *
+ * Provides standardized response handling for all API controllers.
+ * Implements Template Method pattern to eliminate boilerplate code.
+ *
+ * Usage:
+ * ```php
+ * public function myAction(MyRequest $request): JsonResponse
+ * {
+ *     return $this->executeAction(function () use ($request) {
+ *         $validated = $request->validated();
+ *         $result = $this->service->doSomething($validated);
+ *
+ *         return [
+ *             'data'       => $result,
+ *             'message'    => 'عملیات موفق',
+ *             'statusCode' => 200,
+ *         ];
+ *     });
+ * }
+ * ```
+ */
+abstract class BaseApiController extends Controller
+{
+    /**
+     * Execute controller action with standardized error handling
+     *
+     * This is the Template Method that provides the standardized structure
+     * for all controller actions. It handles:
+     * - Success responses with optional message and status code
+     * - Validation errors (422)
+     * - Salamat API errors (400)
+     * - Generic exceptions (500)
+     *
+     * @param  callable     $action Action to execute (returns array with 'data', optional 'message', optional 'statusCode')
+     * @return JsonResponse Standardized JSON response
+     */
+    protected function executeAction(callable $action): JsonResponse
+    {
+        try {
+            // Execute the action and get result
+            $result = $action();
+
+            // Extract components from result
+            $data       = $result['data'] ?? $result;
+            $message    = $result['message'] ?? null;
+            $statusCode = $result['statusCode'] ?? 200;
+
+            // Build success response
+            return $this->successResponse(
+                data: $data,
+                message: $message,
+                statusCode: $statusCode,
+            );
+
+        } catch (ValidationException $e) {
+            return $this->validationErrorResponse($e);
+
+        } catch (SalamatApiException $e) {
+            return $this->apiErrorResponse($e);
+
+        } catch (Exception $e) {
+            return $this->genericErrorResponse($e);
+        }
+    }
+
+    /**
+     * Success response template
+     *
+     * Builds a standardized success response. Automatically detects and
+     * includes cache metadata if present in the data.
+     *
+     * @param  mixed        $data       Response data
+     * @param  string|null  $message    Optional Persian success message
+     * @param  int          $statusCode HTTP status code (default: 200)
+     * @return JsonResponse Success response
+     */
+    protected function successResponse(
+        mixed $data,
+        ?string $message = null,
+        int $statusCode = 200,
+    ): JsonResponse {
+        $response = [
+            'success' => true,
+        ];
+
+        // Add message if provided
+        if ($message !== null) {
+            $response['message'] = $message;
+        }
+
+        // Add data
+        $response['data'] = $data;
+
+        // Add cache metadata if present (for read operations)
+        if (is_array($data) && isset($data['from_cache'])) {
+            $response['from_cache'] = $data['from_cache'];
+            $response['cached_at']  = $data['cached_at'] ?? null;
+        }
+
+        return response()->json($response, $statusCode);
+    }
+
+    /**
+     * Validation error response template
+     *
+     * Returns a standardized response for validation errors with
+     * field-specific error messages.
+     *
+     * @param  ValidationException $e Validation exception
+     * @return JsonResponse        Validation error response (422)
+     */
+    protected function validationErrorResponse(ValidationException $e): JsonResponse
+    {
+        return response()->json([
+            'success' => false,
+            'message' => 'خطا در اعتبارسنجی اطلاعات ورودی',
+            'errors'  => $e->errors(),
+        ], 422);
+    }
+
+    /**
+     * Salamat API error response template
+     *
+     * Returns a standardized response for Salamat insurance API errors
+     * with Persian error message and error code.
+     *
+     * @param  SalamatApiException $e Salamat API exception
+     * @return JsonResponse        API error response (400)
+     */
+    protected function apiErrorResponse(SalamatApiException $e): JsonResponse
+    {
+        return response()->json([
+            'success'    => false,
+            'message'    => $e->getPersianMessage(),
+            'error_code' => $e->getResponseCode(),
+            'error_data' => $e->getResponseData(),
+        ], 400);
+    }
+
+    /**
+     * Generic error response template
+     *
+     * Returns a standardized response for unexpected errors.
+     * Logs the full error for debugging and returns a user-friendly message.
+     * In local environment, includes the actual error message.
+     *
+     * @param  Exception    $e Generic exception
+     * @return JsonResponse Generic error response (500)
+     */
+    protected function genericErrorResponse(Exception $e): JsonResponse
+    {
+        // Log the error for debugging
+        Log::error('Unexpected error in controller', [
+            'exception' => get_class($e),
+            'message'   => $e->getMessage(),
+            'file'      => $e->getFile(),
+            'line'      => $e->getLine(),
+            'trace'     => $e->getTraceAsString(),
+        ]);
+
+        // Build error response
+        $response = [
+            'success' => false,
+            'message' => 'خطای غیرمنتظره رخ داد',
+        ];
+
+        // Include error details in local environment for debugging
+        if (app()->environment('local')) {
+            $response['error'] = $e->getMessage();
+            $response['file']  = $e->getFile();
+            $response['line']  = $e->getLine();
+        }
+
+        return response()->json($response, 500);
+    }
+}
